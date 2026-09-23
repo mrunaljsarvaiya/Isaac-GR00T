@@ -31,6 +31,10 @@ ENV_PREFIX_TO_EMBODIMENT_TAG: dict[str, EmbodimentTag] = {
     "robocasa_panda_omron": EmbodimentTag.ROBOCASA_PANDA_OMRON,
     "robocasa365_panda_omron": EmbodimentTag.ROBOCASA_PANDA_OMRON,
     "gr1_unified": EmbodimentTag.ROBOCASA_GR1_TABLETOP,
+    # DexMimicGen GR-1 (custom finetune, see gr00t/eval/sim/DexMimicGen/)
+    "dexmg_gr1": EmbodimentTag.NEW_EMBODIMENT,
+    # DexJoCo single-arm (custom per-task finetunes, see gr00t/eval/sim/DexJoCo/)
+    "dexjoco": EmbodimentTag.NEW_EMBODIMENT,
 }
 
 

@@ -168,6 +168,20 @@ def get_gym_env(env_name: str, env_idx: int, total_n_envs: int, robocasa_split: 
     elif env_embodiment in (EmbodimentTag.LIBERO_PANDA,):
         env_fn = get_libero_env_fn(env_name)
 
+    elif env_prefix == "dexmg_gr1":
+
+        def env_fn():
+            import gr00t.eval.sim.DexMimicGen.gymnasium_groot  # noqa: F401
+
+            return gym.make(env_name, enable_render=True)
+
+    elif env_prefix == "dexjoco":
+
+        def env_fn():
+            import gr00t.eval.sim.DexJoCo.gymnasium_groot  # noqa: F401
+
+            return gym.make(env_name, enable_render=True)
+
     else:
         raise ValueError(f"Invalid environment name: {env_name}")
 
