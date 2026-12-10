@@ -28,6 +28,47 @@ from gr00t.model.base.model_pipeline import ModelPipeline
 from gr00t.model.gr00t_n1d7.gr00t_n1d7 import Gr00tN1d7
 from gr00t.model.gr00t_n1d7.processing_gr00t_n1d7 import Gr00tN1d7Processor
 from gr00t.model.registry import register_model
+
+
+def _state_fingerprint(module: torch.nn.Module) -> str:
+    """Cheap content fingerprint of a module's tensors (for logs, not security)."""
+    import hashlib
+
+    h = hashlib.sha256()
+    for name, t in sorted(module.state_dict().items()):
+        h.update(name.encode())
+        h.update(t.detach().float().cpu().contiguous().numpy().tobytes())
+    return h.hexdigest()[:16]
+
+
+def reset_action_head(model: Gr00tN1d7, seed: int = 0) -> None:
+    """Replace the pretrained action head's weights with a freshly initialised head.
+
+    Builds a new Gr00tN1d7ActionHead from the model's own config (exactly what a from-scratch
+    model would get), under its own forked RNG seeded with ``seed`` so the global random state
+    used by the rest of training is untouched, then copies its weights into the existing head
+    (keeping each tensor's dtype/device) and re-applies the trainable-parameter flags. The VLM
+    backbone is not touched. Logs fingerprints so the reset is visible in the training log.
+    """
+    from gr00t.model.gr00t_n1d7.gr00t_n1d7 import Gr00tN1d7ActionHead
+
+    head = model.action_head
+    before = _state_fingerprint(head)
+    backbone_before = _state_fingerprint(model.backbone)
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(seed)
+        fresh = Gr00tN1d7ActionHead(model.config)
+    head.load_state_dict(fresh.state_dict(), strict=True)  # strict: any key mismatch raises
+    del fresh
+    head.set_trainable_parameters(head.tune_projector, head.tune_diffusion_model, head.tune_vlln)
+    after = _state_fingerprint(head)
+    assert after != before, "reset_action_head: head weights unchanged"
+    assert _state_fingerprint(model.backbone) == backbone_before, "reset_action_head: backbone changed"
+    n = sum(p.numel() for p in head.parameters())
+    logging.info(
+        f"[RESET_HEAD] action head re-initialised (seed={seed}, {n:,} params): "
+        f"fingerprint {before} -> {after}; backbone unchanged ({backbone_before})"
+    )
 from gr00t.utils.dist_utils import run_or_wait_on_rank0
 
 
@@ -124,6 +165,9 @@ class Gr00tN1d7Pipeline(ModelPipeline):
                 self.config.model,
                 transformers_loading_kwargs=self.transformers_loading_kwargs,
             )
+
+        if getattr(self.config.training, "reset_action_head", False):
+            reset_action_head(model, getattr(self.config.training, "reset_action_head_seed", 0))
 
         logging.debug(f"Model Config: {model.config}")
         with run_or_wait_on_rank0(label="final_model_config.json write") as is_rank0:

@@ -126,5 +126,7 @@ if __name__ == "__main__":
     config.training.save_only_model = ft_config.save_only_model
     config.training.resume_from_checkpoint = ft_config.resume_from_checkpoint
     config.training.skip_weight_loading = ft_config.skip_weight_loading
+    config.training.reset_action_head = ft_config.reset_action_head
+    config.training.reset_action_head_seed = ft_config.reset_action_head_seed
 
     run(config)

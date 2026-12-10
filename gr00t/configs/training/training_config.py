@@ -56,6 +56,8 @@ class TrainingConfig:
 
     start_from_checkpoint: Optional[str] = None
     skip_weight_loading: bool = False  # skip loading checkpoint weights (architecture only)
+    reset_action_head: bool = False  # re-initialise the action head after loading (backbone kept)
+    reset_action_head_seed: int = 0  # seed for that fresh head (same head for every arm)
 
     # Mixed precision
     tf32: bool = True

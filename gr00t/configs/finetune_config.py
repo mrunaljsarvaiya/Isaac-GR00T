@@ -196,6 +196,15 @@ class FinetuneConfig:
     The processor (tokenizer/config) is still loaded from base_model_path.
     Useful for CI/testing to skip the slow checkpoint shard loading."""
 
+    reset_action_head: bool = False
+    """If True, discard the pretrained action head (DiT, state/action encoders, action decoder,
+    vlln, vl_self_attention, position embedding) right after loading base_model_path and replace
+    it with a freshly initialised one; the VLM backbone keeps its pretrained weights. Used for
+    the Holos ablation baseline (reset head, no human pretraining)."""
+
+    reset_action_head_seed: int = 0
+    """Seed for the fresh action head, so every arm starts from the identical random head."""
+
     def __post_init__(self) -> None:
         if self.gradient_accumulation_steps < 1:
             raise ValueError(
