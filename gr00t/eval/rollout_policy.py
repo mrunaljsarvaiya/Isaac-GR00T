@@ -18,6 +18,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
+import json
 import sys
 import time
 from typing import Any
@@ -298,8 +299,14 @@ def _collect_rollout_episodes(
     n_episodes: int,
     n_envs: int,
     seed: int | None,
+    paired_per_env: int | None = None,
 ):
     """Run the rollout loop and return ``(successes, lengths, rewards, infos)``.
+
+    ``paired_per_env=K``: run until EVERY sub-env has finished at least K episodes (instead of
+    stopping after ``n_episodes`` in completion order) and tag each episode with its sub-env
+    index and per-env episode index. The caller keeps only k < K, so two checkpoints evaluated
+    with the same seed see exactly the same (env, k) scene set, whatever their speed.
 
     Owns the progress bar and the initial / inter-episode env resets; the
     caller owns env teardown so ``env.close()`` still runs if this raises.
@@ -312,6 +319,12 @@ def _collect_rollout_episodes(
     current_successes = [False] * n_envs
     episode_successes = []
     episode_infos = defaultdict(list)
+    per_env_done = [0] * n_envs
+
+    def _keep_running() -> bool:
+        if paired_per_env is not None:
+            return min(per_env_done) < paired_per_env
+        return completed_episodes < n_episodes
 
     # Initial reset; if a seed is provided, give each sub-env a distinct but
     # deterministic seed so that parallel workers don't all start from the
@@ -325,7 +338,7 @@ def _collect_rollout_episodes(
 
     pbar = tqdm(total=n_episodes, desc="Episodes")
     try:
-        while completed_episodes < n_episodes:
+        while _keep_running():
             actions, _ = policy.get_action(observations)
             next_obs, rewards, terminations, truncations, env_infos = env.step(actions)
             # NOTE (FY): Currently we don't properly handle policy reset. For now, our policy are stateless,
@@ -384,6 +397,9 @@ def _collect_rollout_episodes(
                     episode_lengths.append(current_lengths[env_idx])
                     episode_rewards.append(float(current_rewards[env_idx]))
                     episode_successes.append(current_successes[env_idx])
+                    episode_infos["episode_env_idx"].append(env_idx)
+                    episode_infos["episode_k"].append(per_env_done[env_idx])
+                    per_env_done[env_idx] += 1
                     # Reset trackers for this environment.
                     current_successes[env_idx] = False
                     # only update completed_episodes if valid
@@ -421,6 +437,7 @@ def run_rollout_gymnasium_policy(
     n_envs: int = 1,
     seed: int | None = None,
     robocasa_split: str = "",
+    paired_episodes: bool = False,
 ) -> Any:
     """Run policy rollouts in parallel environments.
 
@@ -441,6 +458,12 @@ def run_rollout_gymnasium_policy(
     """
     start_time = time.time()
     n_episodes = max(n_episodes, n_envs)
+    paired_per_env = None
+    if paired_episodes:
+        assert seed is not None, "--paired-episodes needs --seed (scenes must be reproducible)"
+        paired_per_env = -(-n_episodes // n_envs)  # ceil
+        n_episodes = paired_per_env * n_envs
+        print(f"[PAIRED] {paired_per_env} episodes per env x {n_envs} envs = {n_episodes}")
     print(f"Running collecting {n_episodes} episodes for {env_name} with {n_envs} vec envs")
 
     env_fns = [
@@ -468,7 +491,7 @@ def run_rollout_gymnasium_policy(
     # every exit path; a leaked child blocks the next eval shard's ports/GPUs.
     try:
         episode_successes, episode_lengths, episode_rewards, episode_infos = (
-            _collect_rollout_episodes(env, policy, n_episodes, n_envs, seed)
+            _collect_rollout_episodes(env, policy, n_episodes, n_envs, seed, paired_per_env)
         )
     finally:
         # Don't let a teardown error mask an in-flight rollout exception.
@@ -501,6 +524,23 @@ def run_rollout_gymnasium_policy(
         assert len(value) == len(episode_successes), (
             f"Length of {key} is not equal to the number of episodes"
         )
+
+    if paired_per_env is not None:
+        # Keep exactly the first K episodes of every sub-env, ordered by (env, k).
+        keep = sorted(
+            (i for i, k in enumerate(episode_infos["episode_k"]) if k < paired_per_env),
+            key=lambda i: (episode_infos["episode_env_idx"][i], episode_infos["episode_k"][i]),
+        )
+        assert len(keep) == n_episodes, f"paired: kept {len(keep)} != {n_episodes}"
+        episode_successes = [episode_successes[i] for i in keep]
+        episode_infos = {k: [v[i] for i in keep] for k, v in episode_infos.items()}
+        records = [
+            {"env": int(e), "k": int(k), "success": bool(ok), "len": int(n),
+             "scene_seed": int(seed) + int(e) + 1000 * int(k)}  # == DexJoCo SEED_STRIDE
+            for e, k, ok, n in zip(episode_infos["episode_env_idx"], episode_infos["episode_k"],
+                                   episode_successes, episode_infos["episode_lengths"])
+        ]
+        print("PAIRED_EPISODES_JSON: " + json.dumps(records), flush=True)
 
     # process valid results
     if "valid" in episode_infos:
@@ -563,6 +603,7 @@ def run_gr00t_sim_policy(
     trt_mode: InferenceMode = InferenceMode.n17_full_pipeline,
     seed: int | None = None,
     robocasa_split: str = "",
+    paired_episodes: bool = False,
 ):
     # seed_everything resolves `None` via the GR00T_EVAL_SEED env var and is a
     # no-op when that is also unset, so the historical non-deterministic
@@ -630,6 +671,7 @@ def run_gr00t_sim_policy(
             n_envs=n_envs,
             seed=seed,
             robocasa_split=robocasa_split,
+            paired_episodes=paired_episodes,
         )
         print("Video saved to: ", wrapper_configs.video.video_dir)
         return results
@@ -683,6 +725,11 @@ class RolloutConfig:
     robocasa_split: str = ""
     """Optional RoboCasa/RoboCasa365 split forwarded to the simulator."""
 
+    paired_episodes: bool = False
+    """Run until every sub-env finished ceil(n_episodes/n_envs) episodes and keep exactly those,
+    so checkpoints evaluated with the same --seed see the same scene set (needs an env whose
+    autoresets are seeded per episode, e.g. DexJoCo's wrapper). Prints PAIRED_EPISODES_JSON."""
+
 
 if __name__ == "__main__":
     args = tyro.cli(RolloutConfig)
@@ -711,6 +758,7 @@ if __name__ == "__main__":
         trt_mode=args.trt_mode,
         seed=args.seed,
         robocasa_split=args.robocasa_split,
+        paired_episodes=args.paired_episodes,
     )
     print("results: ", results)
     print("success rate: ", np.mean(results[1]))
