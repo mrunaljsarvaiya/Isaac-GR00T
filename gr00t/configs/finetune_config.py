@@ -203,6 +203,10 @@ class FinetuneConfig:
     the Holos ablation baseline (reset head, no human pretraining)."""
 
     reset_action_head_seed: int = 0
+
+    seed: int = 42
+    """Training seed (data order, flow-matching noise, dropout; sets config.data.seed). 42 is
+    GR00T's default, so runs without --seed are unchanged. Use another value for a replicate."""
     """Seed for the fresh action head, so every arm starts from the identical random head."""
 
     def __post_init__(self) -> None:

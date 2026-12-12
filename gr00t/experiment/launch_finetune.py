@@ -128,5 +128,6 @@ if __name__ == "__main__":
     config.training.skip_weight_loading = ft_config.skip_weight_loading
     config.training.reset_action_head = ft_config.reset_action_head
     config.training.reset_action_head_seed = ft_config.reset_action_head_seed
+    config.data.seed = ft_config.seed
 
     run(config)
